@@ -92,6 +92,19 @@ make
 The storage code has run in MDJ on FM-1 units. `src/fm1_stick.c` is a trimmed version of MDJ's wiring written for
 this repository: it passes the PC tests and builds for the FM-1, but has not run on a unit.
 
+## Credits
+
+The stick support runs on other people's work:
+
+- **Adrien Tibi** (Recursive Field Instruments) and **Kerem Kilic** (Ellic Studio): the USB host in felucca-bsp,
+  ported from [Melodee](https://github.com/keremimo/melodee). The mass-storage class here is added on top of it.
+  See `NOTICE` in felucca-bsp.
+- **Leo Kuroshita** (Hügelton Instruments): [felucca-bsp](https://github.com/hugelton/felucca-bsp), the board
+  support package.
+- **Charles Vestal**: [fm1-base](https://github.com/charlesvestal/fm1-base), the platform layer and build tools.
+
+The patches change files from those two projects. Their authors have not reviewed or endorsed these changes.
+
 ## Licences
 
 `src/` and `tests/`: MIT (`LICENSE`). `patches/`: changes to MPL-2.0 projects, under MPL-2.0

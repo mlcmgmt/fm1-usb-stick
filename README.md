@@ -92,7 +92,7 @@ make
 ```
 
 The storage code has run in MDJ on FM-1 units. `src/fm1_stick.c` is a trimmed version of MDJ's wiring written for
-this repository: it passes the PC tests and builds for the FM-1, but has not run on a unit.
+this repository: it passes the PC tests, and has run on an FM-1 with the driver in `upstream/`.
 
 ## Credits
 

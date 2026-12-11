@@ -19,10 +19,13 @@ The driver is the transport only. SCSI and FAT are in `../src/` (MIT).
 
 - felucca-bsp's `tests/run_usb_host_tests.sh` passes, with a new `host-msc` mode: a stick in the SIE model.
 - A test app with `../src/` builds for the FM-1 with `usb_host_msc` and USB audio in and out all on.
+- That app ran on an FM-1 with a FAT32 stick: mounted, one 360 KB file read 50 times with the same result at about
+  980 KB/s (worst 4 KB read 6 ms), BOT reset recovery, then one unplug and replug. No read errors.
 
 ## Not checked
 
-- This version of the driver has not run on a unit. MDJ runs an earlier one, on an older felucca-bsp.
+- One unit and one stick only, for a short run. No hub variations, no long playback under load.
+- A USB-MIDI controller has not been tried on a unit with `usb_host_msc` on.
 - USB audio and a stick are never active together (one port: device or host).
 - The host simulator has no stick, so an app calling `msc_host_*` needs its own stand-in there.
 - With the option off the driver should behave as before, though the hub scan and session start were

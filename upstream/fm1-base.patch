@@ -1,0 +1,56 @@
+From 135731f5bc777dd2b62e6cb51036874095df69ec Mon Sep 17 00:00:00 2001
+From: mlcmgmt <345354099+mlcmgmt@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 10:33:09 +0100
+Subject: [PATCH] usb_host_msc: a USB stick on the host (felucca-bsp
+ FELUCCA_USB_HOST_MSC)
+
+Needs bsp with that option. fm1.toml usb_host_msc = true, off by default;
+USBH_MSG_MSC after the other messages.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ include/plat.h | 2 +-
+ tools/build.py | 7 ++++++-
+ 2 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/include/plat.h b/include/plat.h
+index 35c03f3..da89ca3 100644
+--- a/include/plat.h
++++ b/include/plat.h
+@@ -157,7 +157,7 @@ uint32_t plat_midi_out_link(void);     /* a number that changes at each new USB
+  * USB session ended (a device lost, the mode changed): release what its notes hold. Without FM1B_USB_HOST all stay
+  * USBH_OFF / 0. */
+ enum { USBH_OFF, USBH_LOOKING, USBH_CONNECTED };
+-enum { USBH_MSG_NONE, USBH_MSG_ON, USBH_MSG_OFF, USBH_MSG_MIDI, USBH_MSG_NOMIDI, USBH_MSG_LOW, USBH_MSG_LOST };
++enum { USBH_MSG_NONE, USBH_MSG_ON, USBH_MSG_OFF, USBH_MSG_MIDI, USBH_MSG_NOMIDI, USBH_MSG_LOW, USBH_MSG_LOST, USBH_MSG_MSC };   /* (MSC: usb_host_msc, a stick) */
+ void plat_usb_host(int on);
+ int plat_usb_host_state(void);
+ int plat_usb_host_msg(void);
+diff --git a/tools/build.py b/tools/build.py
+index 18d7872..05a47e1 100755
+--- a/tools/build.py
++++ b/tools/build.py
+@@ -163,6 +163,9 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
+                              R)) erased; another build of its own step, only its longer code's tail; an end not listed,
+                              [app_end, app_clear_top) (felucca-bsp ldr_core.c LDR_STEPS)
+   app_clear_top = 0xDA000    with app_steps: no switch clears at or past it
++  usb_host_msc = true        a USB stick too (felucca-bsp's FELUCCA_USB_HOST_MSC, with usb_host): bulk-only mass
++                             storage, reached from the main loop (msc_host_* in chip/fm1_usb.h). The SCSI commands and
++                             the file system are the app's. Off by default
+   mirror = true              the screen and panel mirrored over USB (FM1B_MIRROR: device/mirror.c; web/mirror/,
+                              tools/fm1_mirror.py), the panel played from the host; FM1B_MIRROR=1 in the environment
+                              builds it in whatever fm1.toml says (an app's demo build), FM1B_POOL_SPARE=N the
+@@ -2106,7 +2109,9 @@ OPT_ON = ("lcd_panel",)   # the optional parts on unless fm1.toml says false
+ 
+ def opt_flags():
+     """the optional parts an fm1.toml turns on that need no SDK: the same on the device, the host and the web"""
+-    flags = [f"-D{flag}=1" for key, flag in (("mirror", "FM1B_MIRROR"), ("backup", "FM1B_BACKUP"), ("cpu2", "FM1B_CPU2"), ("usb_host", "FM1B_USB_HOST"), ("msc", "FM1B_MSC"), ("sd", "FM1B_SD"),
++    if CONF.get("usb_host_msc") and not (CONF.get("usb_host") or os.environ.get("FM1B_USB_HOST") == "1"):
++        raise SystemExit("fm1.toml: usb_host_msc = true needs usb_host = true")
++    flags = [f"-D{flag}=1" for key, flag in (("mirror", "FM1B_MIRROR"), ("backup", "FM1B_BACKUP"), ("cpu2", "FM1B_CPU2"), ("usb_host", "FM1B_USB_HOST"), ("usb_host_msc", "FELUCCA_USB_HOST_MSC"), ("msc", "FM1B_MSC"), ("sd", "FM1B_SD"),
+                                            ("resources", "FM1B_RES"), ("lcd_panel", "FM1B_LCD_PANEL"), ("xdata2", "FM1B_XDATA2"),
+                                            ("headphones", "FM1B_HEADPHONES"), ("companion", "FM1B_COMPANION"),
+                                            ("backlight", "FM1B_BACKLIGHT"), ("card_files", "FM1B_CARD_FILES"))
+-- 
+2.56.0.windows.2
+

@@ -17,6 +17,8 @@ M-VAVE FM-1. The code comes from the MDJ firmware.
 | `patches/fm1-base.patch` | The `usb_host_msc` build setting, plus MDJ's other fm1-base changes (Bluetooth scan fixes, the volume knob's boot reading, host simulator helpers) | MPL-2.0 |
 | `tests/` | PC tests with a simulated stick | MIT |
 
+For the same support as clean patches on the current felucca-bsp and fm1-base, see [`upstream/`](upstream/).
+
 ## Add it to a firmware
 
 1. Get fm1-base at the version the patches are made for, and apply them:

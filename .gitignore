@@ -1,0 +1,6 @@
+tests/images/
+tests/test_msc
+tests/test_fat
+tests/test_stick
+tests/test_hint
+tests/test_fm1_stick

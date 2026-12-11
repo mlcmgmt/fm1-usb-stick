@@ -1,0 +1,493 @@
+diff --git a/bt/ble/ble_gattc.c b/bt/ble/ble_gattc.c
+index c95fc0c..e2c3828 100644
+--- a/bt/ble/ble_gattc.c
++++ b/bt/ble/ble_gattc.c
+@@ -175,6 +175,10 @@ static void gc_descs_rsp(const uint8_t *p, uint16_t n)
+ static void gc_groups_rsp(const uint8_t *p, uint16_t n)
+ {
+     uint16_t i, el = p[1], last = 0;
++    if (el < 6u) {                             /* handle, end, UUID: a shorter one (0 loops for ever) */
++        gc_fail(BLE_CF_GATT, 0);
++        return;
++    }
+     for (i = 2; i + el <= n; i = (uint16_t)(i + el)) {
+         last = ble_rd16(p + i + 2);
+         if (el == 20u && ble_eq(p + i + 4, BLE_UUID_MIDI_SVC, 16)) {
+diff --git a/bt/ble/ble_scan.c b/bt/ble/ble_scan.c
+index d3634f8..7e8248a 100644
+--- a/bt/ble/ble_scan.c
++++ b/bt/ble/ble_scan.c
+@@ -1,12 +1,19 @@
+ /* SPDX-License-Identifier: GPL-3.0-only OR MPL-2.0 */
+ /* The AD parser and the found-devices table (ble_scan.h). Written from the Core Specification Supplement Part A
+- * (AD types 0x01, 0x06, 0x07, 0x08, 0x09) and Core Vol 6 Part B 2.3 (advertising PDUs). No vendor code. */
++ * (AD types 0x01-0x09, 0x16, 0x20, 0x21) and Core Vol 6 Part B 2.3 (advertising PDUs). No vendor code. */
+ #include "ble_scan.h"
+ #include "ble_host.h"                    /* BLE_UUID_MIDI_SVC */
+ #include "ble_util.h"
+ 
+ enum { SC_ADV_IND = 0, SC_SCAN_RSP = 4 };
+ 
++/* What can name the BLE-MIDI service (03B80E5A-EDE8-4B33-A751-6CE34EC4C700): the 128-bit service UUID lists
++ * (0x06 / 0x07, where every controller a host can discover puts it - the service UUID in the advertisement is the
++ * whole discovery mechanism of BLE-MIDI) and 128-bit service data (0x21), a second legal place for it that the list
++ * only used to look at. The 16- and 32-bit forms (0x02-0x05, 0x16, 0x20) cannot name it: the service has no short
++ * alias in the assigned-numbers list. They are read and dropped on purpose below, so that "the UUID was in a shape
++ * this parser does not look at" is a decision written down and not an oversight - the table lists nothing it has not
++ * confirmed as BLE-MIDI (ble_scan_list). */
+ BLE_API void ble_ad_parse(const uint8_t *ad, uint32_t n, struct ble_ad *out)
+ {
+     uint32_t i = 0;
+@@ -27,12 +34,27 @@ BLE_API void ble_ad_parse(const uint8_t *ad, uint32_t n, struct ble_ad *out)
+                 out->has_flags = 1;
+             }
+             break;
++        case 0x02:                       /* 16-bit service UUID lists (0x02 / 0x03), 32-bit ones (0x04 / 0x05), and */
++        case 0x03:                       /* the service data under those forms (0x16 / 0x20): an advertiser's own or */
++        case 0x04:                       /* a vendor's service. The BLE-MIDI service (03B80E5A-...) is 128 bits and the */
++        case 0x05:                       /* assigned-numbers list gives it no short alias, so these can never name it: a */
++        case 0x16:                       /* controller that advertises only them is one whose UUID the FM-1 will not */
++        case 0x20:                       /* see, and no host's discovery would either (the service must be advertised) */
++            break;
+         case 0x06:                       /* incomplete / complete list of 128-bit service UUIDs */
+         case 0x07:
+             for (k = 0; k + 16u <= len - 1u; k += 16u)
+                 if (ble_eq(d + k, BLE_UUID_MIDI_SVC, 16))
+                     out->midi = 1;
+             break;
++        case 0x21:                       /* service data, 128-bit UUID (its own 16 octets first, then the data): the
++                                          * other place a controller may carry the MIDI service - an advertisement
++                                          * with flags, a name and a vendor's data in it has no room left for the
++                                          * 31-octet list, and a service is free to put its data here. Not looking
++                                          * at it meant the FM-1 heard such a controller and never listed it. */
++            if (len >= 17u && ble_eq(d, BLE_UUID_MIDI_SVC, 16))
++                out->midi = 1;
++            break;
+         case 0x08:
+         case 0x09:
+             if (out->name_type != 0x09u) {   /* the complete name wins over a shortened one */
+diff --git a/bt/ble/ble_scan.h b/bt/ble/ble_scan.h
+index beefea9..9134f12 100644
+--- a/bt/ble/ble_scan.h
++++ b/bt/ble/ble_scan.h
+@@ -5,8 +5,9 @@
+  *
+  * Plain data, no radio: the link layer hands the raw reports over (ble_ll_scan_take, from the RX interrupt through a
+  * ring) and the main loop feeds them here. Only advertisers that are connectable (ADV_IND) and carry the BLE-MIDI
+- * service UUID (in the advertisement or in the scan response) are listed; an advertiser seen without it is kept
+- * "unconfirmed" until its scan response says, and is the first to go when the table is full. */
++ * service UUID (in the advertisement, in the scan response, or as its 128-bit service data) are listed; an
++ * advertiser seen without it is kept "unconfirmed" until its scan response says, and is the first to go when the
++ * table is full. */
+ #ifndef BLE_SCAN_H
+ #define BLE_SCAN_H
+ #include <stdint.h>
+@@ -26,7 +27,8 @@
+ /* what one report's AD structures say */
+ struct ble_ad {
+     uint8_t flags, has_flags;            /* AD type 0x01 */
+-    uint8_t midi;                        /* the BLE-MIDI service UUID in a 128-bit list (0x06 / 0x07) */
++    uint8_t midi;                        /* the BLE-MIDI service UUID: a 128-bit list (0x06 / 0x07) or its 128-bit
++                                          * service data (0x21) */
+     uint8_t name_type;                   /* 0 none, 0x08 shortened, 0x09 complete */
+     uint8_t name_len;
+     const uint8_t *name;                 /* inside the report (not terminated) */
+diff --git a/device/bt_own_central.c b/device/bt_own_central.c
+index 32ecf6a..ef8632a 100644
+--- a/device/bt_own_central.c
++++ b/device/bt_own_central.c
+@@ -7,6 +7,11 @@
+  * Part of bt_own.c. */
+ static struct ble_scan_tab own_scan;
+ static uint32_t own_scan_aged;
++static uint8_t own_cen_st;                        /* ble_central_state last seen: the attempt's clock */
++static uint32_t own_cen_t;
++#ifndef OWN_CEN_MS
++#define OWN_CEN_MS 8000u                          /* a CONNECT_IND unanswered for this long is given up */
++#endif
+ 
+ _Static_assert(sizeof(struct plat_ble_peer) == sizeof(struct ble_peer) && sizeof(struct plat_ble_keys) ==
+                sizeof(struct ble_keys), "plat.h plat_ble_peer / plat_ble_keys: bt/ble/ble.h ble_peer / ble_keys");
+@@ -31,6 +36,23 @@ static void own_central_poll(void)                /* ble_poll: the scan's report
+     uint8_t pdu[40];
+     uint16_t rssi;
+     uint8_t n;
++    /* The attempt's own clock. Nothing times a CONNECT_IND that is never answered: the engine listens for the
++     * target until it is heard (ble_hw_wl82_central.c ble_hw_init_start), and ble_central_event returns at once
++     * while the link is still being initiated - only the established link's procedures have a timeout (the Core's
++     * 40 s). So a pick whose device stopped advertising would keep the FM-1 on "Connecting:" for good, with SAVE's
++     * only way out "let go": exactly the state a user reads as "it never connects". Give up after OWN_CEN_MS as
++     * the vendor's SDK does; ble_central_cancel then leaves the initiating and the scan resumes behind it, so the
++     * app sees the state leave CONNECTING and says NO ANSWER (lib/btdev.c). The GATT half of an attempt has its own
++     * timeouts (ble_gattc.c) and is not touched here. */
++    if (ble_central_state() == BLE_CS_CONNECTING) {
++        if (own_cen_st != BLE_CS_CONNECTING)
++            own_cen_t = shim_ms();
++        else if (shim_ms() - own_cen_t > OWN_CEN_MS) {
++            shim_log("device: no answer, given up");
++            plat_ble_disconnect();
++        }
++    }
++    own_cen_st = ble_central_state();
+     while ((n = ble_ll_scan_take(pdu, &rssi)) != 0) {
+         ble_scan_add(&own_scan, pdu, n, rssi, shim_ms());
+ #ifdef APP_BLE_PEERS
+diff --git a/device/knob.h b/device/knob.h
+new file mode 100644
+index 0000000..29c5408
+--- /dev/null
++++ b/device/knob.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: MPL-2.0 */
++/* MASTER's first reading (main_fm1.c fm1_main; tests/knob_test.c). It must be taken before app_init: an app that
++ * compares later readings with the one it saw at boot (to know whether the knob was turned) would otherwise see the
++ * placeholder, then the real position arriving through the smoothing, and take that for a turn nobody made.
++ * Returns the smoothed value as the main loop keeps it (the converter's reading x 16; plat_master is a quarter of
++ * it): 16 readings averaged, the first conversion after fm1_adc_init left out. A converter that never answers
++ * (read < 0) leaves `fallback`. */
++static int32_t knob_boot(int32_t (*read)(uint32_t), uint32_t ch, int32_t fallback)
++{
++    int32_t sum = 0, n = 0, i;
++    (void)read(ch);
++    for (i = 0; i < 16; i++) {
++        int32_t a = read(ch);
++        if (a >= 0) {
++            sum += a;
++            n++;
++        }
++    }
++    return n ? sum * 16 / n : fallback;
++}
+diff --git a/device/main_fm1.c b/device/main_fm1.c
+index 8d05485..d3d4c75 100644
+--- a/device/main_fm1.c
++++ b/device/main_fm1.c
+@@ -45,6 +45,7 @@ static int bta_frame(const uint8_t *p, uint32_t n);
+ static int dev_frame(const uint8_t *p, uint32_t n);   /* bt_own_central.c */
+ #endif
+ #include "uac_mix.h"                                /* the USB recording, the computer's audio, in that order */
++#include "knob.h"                                   /* MASTER's reading before app_init */
+ #include "fm1_flash_ok.h"                          /* the flash parts the storage may use (FM1B_FLASH_JEDEC_OK) */
+ #if FM1B_BT_AUDIO
+ static volatile uint8_t bta_streamed;               /* the last render went to Bluetooth (plat_bta_streams) */
+@@ -1341,6 +1342,8 @@ static void fm1_main(void)
+     fm1b_dbg.max_us = 0;
+     fm1_input_init();
+     fm1_adc_init();
++    knob = knob_boot(fm1_adc_read, FM1_ADC_MASTER, knob);   /* where MASTER really is, before the app looks */
++    master_pos = (uint32_t)(knob / 4);
+     panel_init();
+     led_pos_init();
+ #if FM1B_CPU2
+diff --git a/host/plat_host.c b/host/plat_host.c
+index abb40bc..b252bf4 100644
+--- a/host/plat_host.c
++++ b/host/plat_host.c
+@@ -2052,6 +2052,23 @@ static void sim_render(int32_t *blk)            /* one APP_BLOCK-frame block, as
+     cpu_pct = (uint32_t)(100.0 * dt / (APP_BLOCK * 1e9 / 44100.0));
+ }
+ 
++uint32_t host_now_ms(void) { return now_ms; }
++
++/* a synchronous wait inside the main loop (a slow stick): the clock and the audio run on, as the interrupts would,
++ * and the UI does not (app/host_stick.c's injected read times) */
++void host_block_us(uint32_t us)
++{
++    static int32_t blk[2 * APP_BLOCK];
++    static uint32_t acc;
++    for (acc += us; acc >= 1000u; acc -= 1000u) {
++        sim_ms_begin(now_ms + 1u);
++        while (audio_due_ms <= (double)now_ms) {
++            sim_render(blk);
++            audio_due_ms += APP_BLOCK * 1000.0 / 44100.0;
++        }
++    }
++}
++
+ static void sim_ms_end(int frame)
+ {
+     ds_poll(now_ms - hcr_boot_ms, 0u, 0u);       /* (the debug stats: main_fm1.c's pass, once a millisecond) */
+diff --git a/lib/btdev.c b/lib/btdev.c
+index e2d51d0..1482f46 100644
+--- a/lib/btdev.c
++++ b/lib/btdev.c
+@@ -36,21 +36,24 @@ int btdev_busy(void)
+     int d = plat_ble_device();
+     return d == BLE_DEV_CONNECTING || d == BLE_DEV_SEARCHING || d == BLE_DEV_READY;
+ }
++int btdev_scanning(void) { return plat_ble_device() == BLE_DEV_SCANNING; }
+ int btdev_ready(void) { return plat_ble_device() == BLE_DEV_READY; }
+ const char *btdev_name(void) { return bd.name; }
+ 
+ void btdev_page(int up)
+ {
+     int d = plat_ble_device(), c = plat_ble_connected();
+-    if (d != bd.was_dev) {               /* a device connected, given up or lost */
++    if (d != bd.was_dev) {               /* the link state changed: say what happened, once */
+         if (d == BLE_DEV_READY)
+             bd_put(BTDEV_CONNECTED);
+-        else if (d == BLE_DEV_OFF && (bd.was_dev == BLE_DEV_CONNECTING || bd.was_dev == BLE_DEV_SEARCHING))
+-            bd_put(BTDEV_NO_ANSWER);
+-        else if (d == BLE_DEV_OFF && bd.was_dev == BLE_DEV_READY && !bd.letting_go)
+-            bd_put(BTDEV_LOST);
+-        if (d == BLE_DEV_OFF)
+-            bd.letting_go = 0;
++        else if (!bd.letting_go && bd.was_dev == BLE_DEV_READY)
++            bd_put(BTDEV_LOST);          /* a connected device went away */
++        else if (!bd.letting_go && (bd.was_dev == BLE_DEV_CONNECTING || bd.was_dev == BLE_DEV_SEARCHING))
++            bd_put(BTDEV_NO_ANSWER);     /* the attempt ended anywhere but READY: it never answered, or had no MIDI.
++                                          * (On the radio a failed attempt returns to the scan, not to OFF: waiting
++                                          * for OFF only, as this did, meant the word never came out at all.) */
++        if (!(d == BLE_DEV_CONNECTING || d == BLE_DEV_SEARCHING || d == BLE_DEV_READY))
++            bd.letting_go = 0;           /* the attempt is over, whichever way it went */
+         bd.was_dev = (uint8_t)d;
+     }
+     if (c != bd.was_comp) {
+@@ -84,18 +87,55 @@ int btdev_save(void)
+         plat_ble_disconnect();
+         return BTDEV_LET_GO;
+     }
++    bd.letting_go = 0;                   /* an attempt of ours: a loss later is a loss, not a let go */
+     if (btdev_found(bd.pick, bd.name, 0) && plat_ble_connect(bd.pick) == 0)
+         return BTDEV_CONNECTING;
+     return BTDEV_NO_DEVICE;
+ }
+ 
++static char *bd_num(char *q, int v)      /* a count into the title: 0..8, so two digits at most */
++{
++    char b[3];
++    int n = 0;
++    do
++        b[n++] = (char)('0' + v % 10);
++    while ((v /= 10) > 0 && n < 3);
++    while (n)
++        *q++ = b[--n];
++    return q;
++}
++
+ void btdev_title(char *t)
+ {
+-    const char *a = btdev_ready() ? "Connected: " : btdev_busy() ? "Connecting: " : 0, *b = bd.name;
++    const char *a = 0, *b = bd.name;
+     char *q = t;
+-    if (!a) {
+-        a = btdev_count() ? "MIDI devices" : "Looking for MIDI devices";
++    if (btdev_ready())
++        a = "Connected: ";
++    else if (btdev_busy())
++        a = "Connecting: ";
++    if (!a) {                            /* no link: the scan's own progress, never a bare label */
++        int n = btdev_count();
+         b = "";
++        if (btdev_scanning()) {
++            a = "scanning, ";
++            while (*a)
++                *q++ = *a++;
++            q = bd_num(q, n);
++            a = " found";
++            while (*a)
++                *q++ = *a++;
++        } else if (n) {                  /* the list is remembered after the scan stops (until it ages out) */
++            q = bd_num(q, n);
++            a = " found";
++            while (*a)
++                *q++ = *a++;
++        } else {
++            a = "not scanning";          /* the radio is off or not up: the row says so instead of pretending */
++            while (*a)
++                *q++ = *a++;
++        }
++        *q = 0;
++        return;
+     }
+     while (*a)
+         *q++ = *a++;
+diff --git a/lib/btdev.h b/lib/btdev.h
+index 14a6151..874a843 100644
+--- a/lib/btdev.h
++++ b/lib/btdev.h
+@@ -25,14 +25,15 @@ enum {
+ void btdev_page(int up);             /* every frame: the app's device page is up (it scans while it is, unconnected) */
+ int btdev_event(void);               /* every frame, after btdev_page: what happened (BTDEV_*), each once */
+ const char *btdev_word(int ev);      /* for the screen and the reader: "CONNECTED", "NO ANSWER", "DEVICE LOST"... */
+-int btdev_count(void);               /* devices found (up to 8) */
++int btdev_count(void);               /* devices found (up to 8), the BLE-MIDI ones first */
+ int btdev_found(int i, char *name, int *rssi);   /* device i (name: 21 bytes), 0 = none */
+ int btdev_pick(void);                /* the one SAVE connects to */
+ void btdev_choose(int i);            /* (kept within what was found) */
+ int btdev_busy(void);                /* connecting or connected: SAVE lets it go */
++int btdev_scanning(void);            /* the scan runs right now (the row's count is live) */
+ int btdev_ready(void);               /* connected, MIDI both ways */
+ const char *btdev_name(void);        /* the device connecting or connected, or the last one asked ("" none) */
+ int btdev_save(void);                /* SAVE: connect the pick, or let the device go; returns BTDEV_CONNECTING,
+                                       * BTDEV_LET_GO or BTDEV_NO_DEVICE (not queued: the app says it) */
+-void btdev_title(char *t);           /* 32 bytes: "Connected: X", "Connecting: X", "MIDI devices",
+-                                      * "Looking for MIDI devices" */
++void btdev_title(char *t);           /* 32 bytes: "Connected: X", "Connecting: X", "scanning, 3 found",
++                                      * "3 found" (the scan stopped, the list kept), "not scanning" */
+diff --git a/tests/bt/ble_scan_test.c b/tests/bt/ble_scan_test.c
+index 9fd98ea..343811d 100644
+--- a/tests/bt/ble_scan_test.c
++++ b/tests/bt/ble_scan_test.c
+@@ -96,6 +96,22 @@ static void t_parse(void)
+     ble_ad_parse(ad, n, &a);
+     check("an incomplete list (0x06) counts; zero padding ends the parse", a.midi && !a.bad);
+     n = 0;
++    ad[n++] = 17, ad[n++] = 0x21;                /* service data, 128-bit UUID: the MIDI service's */
++    memcpy(ad + n, U, 16), n += 16;
++    ble_ad_parse(ad, n, &a);
++    check("the BLE-MIDI UUID as 128-bit service data (0x21): counted as BLE-MIDI", a.midi && !a.bad);
++    n = 0;
++    ad[n++] = 17, ad[n++] = 0x21;
++    memcpy(ad + n, other, 16), n += 16;
++    ble_ad_parse(ad, n, &a);
++    check("service data under another 128-bit UUID: not BLE-MIDI", !a.midi && !a.bad);
++    n = 0;
++    ad[n++] = 2, ad[n++] = 0x01, ad[n++] = 0x06;
++    ad[n++] = 3, ad[n++] = 0x03, ad[n++] = 0x0F, ad[n++] = 0x18;   /* a 16-bit list: no alias for MIDI */
++    ad[n++] = 5, ad[n++] = 0x05, ad[n++] = 0x0F, ad[n++] = 0x18, ad[n++] = 0x00, ad[n++] = 0x00;
++    ble_ad_parse(ad, n, &a);
++    check("16- and 32-bit service lists (0x03 / 0x05): no BLE-MIDI, nothing malformed", !a.midi && !a.bad);
++    n = 0;
+     ad[n++] = 2, ad[n++] = 0x01, ad[n++] = 0x06;
+     ad[n++] = 17, ad[n++] = 0x07;
+     memcpy(ad + n, U, 10), n += 10;              /* cut short */
+@@ -239,11 +255,37 @@ static void t_bars(void)
+     check("one device alone: 3 bars", ble_scan_bars(&t, idx[0]) == 3u);
+ }
+ 
++/* A controller whose advertisement has no room left for the 31-octet UUID list (flags + name + its vendor's data)
++ * keeps the MIDI service in its 128-bit service data (0x21) instead: it must be found and listed like any other, or
++ * the FM-1 hears it and never shows it (a user's "it never finds my controller"). */
++static void t_service_data(void)
++{
++    static struct ble_scan_tab t;
++    uint8_t idx[BLE_SCAN_N], ad[31];
++    uint32_t n = 0;
++    ble_scan_clear(&t);
++    ad[n++] = 2, ad[n++] = 0x01, ad[n++] = 0x06;
++    n += ad_name(ad + n, 0x09, "WIDI");
++    ad[n++] = 17, ad[n++] = 0x21;
++    memcpy(ad + n, U, 16), n += 16;
++    mk(0x40, 0x21, ad, n);
++    ble_scan_add(&t, pdu, plen, 0x0700, 10);
++    check("a controller advertising the MIDI service as 128-bit service data: listed, with its name",
++          listed(&t, idx) == 1u && !strcmp(t.e[idx[0]].name, "WIDI") && t.e[idx[0]].midi);
++    ble_scan_clear(&t);
++    ad[n = 0] = 17, ad[n++] = 0x21;              /* the same shape under another 128-bit UUID: not a controller */
++    memcpy(ad + n, (const uint8_t *)"Not the MIDI service, really", 16), n += 16;
++    mk(0x40, 0x22, ad, n);
++    ble_scan_add(&t, pdu, plen, 0x0700, 20);
++    check("128-bit service data under another UUID: kept unconfirmed, never listed", listed(&t, idx) == 0u);
++}
++
+ int main(void)
+ {
+     t_parse();
+     t_table();
+     t_bars();
++    t_service_data();
+     printf("%s\n", fails ? "ble_scan: FAILED" : "ble_scan: all passed");
+     return fails != 0;
+ }
+diff --git a/tests/knob_test.c b/tests/knob_test.c
+new file mode 100644
+index 0000000..c42a279
+--- /dev/null
++++ b/tests/knob_test.c
+@@ -0,0 +1,53 @@
++/* SPDX-License-Identifier: MPL-2.0 */
++/* device/knob.h: after the boot reading, the main loop's smoothing must not move MASTER while the knob is still.
++ *   cc -Wall -Wextra -o knob_test tests/knob_test.c && ./knob_test */
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include "../device/knob.h"
++
++static int32_t pot, jitter, dead, calls;
++
++static int32_t adc(uint32_t ch)
++{
++    (void)ch;
++    if (dead)
++        return -1;
++    if (calls++ == 0)
++        return 1023 - pot;                          /* the first conversion: not to be believed */
++    return pot + (jitter && (calls & 1) ? 3 : jitter ? -3 : 0);
++}
++
++int main(void)
++{
++    static const int32_t at[] = { 0, 1, 200, 511, 512, 700, 1023 };
++    unsigned i, j, k;
++    int bad = 0;
++    for (j = 0; j < 2; j++)
++        for (i = 0; i < sizeof at / sizeof at[0]; i++) {
++            int32_t knob, first, moved = 0;
++            pot = at[i];
++            jitter = j && pot >= 3 && pot <= 1020 ? 1 : 0;
++            calls = 0;
++            knob = knob_boot(adc, 4u, 512 * 16);
++            first = knob / 4;                       /* what the app sees at app_init */
++            for (k = 0; k < 2000; k++) {            /* the main loop's own line (main_fm1.c) */
++                int32_t d;
++                knob += (adc(4u) * 16 - knob) / 8;
++                d = abs(knob / 4 - first);
++                if (d > moved)
++                    moved = d;
++            }
++            if (moved > 32 || abs(first - pot * 4) > 4) {      /* 32: the app's deadband */
++                printf("FAIL pot %d jitter %d: boot %d, moved %d\n", (int)pot, (int)jitter, (int)first, (int)moved);
++                bad = 1;
++            }
++        }
++    dead = 1;
++    if (knob_boot(adc, 4u, 512 * 16) != 512 * 16) {
++        printf("FAIL no converter: the fallback was not kept\n");
++        bad = 1;
++    }
++    printf(bad ? "knob_test FAILED\n" : "knob_test ok\n");
++    return bad;
++}
+diff --git a/tools/build.py b/tools/build.py
+index 78c3b21..65cd30a 100755
+--- a/tools/build.py
++++ b/tools/build.py
+@@ -102,6 +102,10 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
+   usb_host = true            the USB port as a MIDI host when the app asks (FM1B_USB_HOST: felucca-bsp's
+                              FELUCCA_USB_HOST, docs/USB_HOST.md; plat_usb_host in plat.h): a USB-MIDI controller or
+                              synth, directly or behind one powered hub (the FM-1 gives no power). Boot is a device
++  usb_host_msc = true        and the host's mass-storage class (FELUCCA_USB_HOST_MSC, with usb_host): a USB stick,
++                             class 8 / subclass 6 / protocol 0x50, enumerated when the device is not a controller,
++                             its two bulk endpoints driven from the main loop (msc_host_* in chip/fm1_usb.h: the
++                             CBWs, their data and CSWs, READ CAPACITY(10), the BOT reset). Off by default
+   mirror = true              the screen and panel mirrored over USB (FM1B_MIRROR: device/mirror.c; web/mirror/,
+                              tools/fm1_mirror.py), the panel played from the host; FM1B_MIRROR=1 in the environment
+                              builds it in whatever fm1.toml says (an app's demo build), FM1B_POOL_SPARE=N the
+@@ -959,6 +963,12 @@ def build_app():
+     if not WIFI and stacks() != STACKS:          # (other stack sizes: the SRAM's end and the bands moved)
+         ld = stack_script(ld)
+     LAYOUT = memory_regions(ld.read_text())
++    # link the SDK's compiler-rt even without BLE/WiFi — app code with double
++    # math needs its soft-float helpers (__floatsidf and friends)
++    crt = Path(fm1pkg_make.SDK or os.environ.get("AC79_SDK") or Path.home() / "fw-AC79_AIoT_SDK") / \
++        "include_lib/newlib/pi32v2-lib/libcompiler_rt.a"
++    if crt.exists():
++        b_libs = [*b_libs, str(crt)]      # outside ROOT: tc() relativizes Paths only
+     tc("pi32v2/bin/ld", *lto, "--gc-sections", "-e", "_start", "-T", ld, *objs, *b_objs,
+        *b_libs, "-o", elf)
+     for sect in ("text.bin", "data.bin", "ramtext.bin"):
+@@ -1346,8 +1356,12 @@ def build_id():
+ 
+ def opt_flags():
+     """the optional parts an fm1.toml turns on that need no SDK: the same on the device, the host and the web"""
++    if CONF.get("usb_host_msc") and not (CONF.get("usb_host") or os.environ.get("FM1B_USB_HOST") == "1"):
++        raise SystemExit("fm1.toml: usb_host_msc = true needs usb_host = true (FELUCCA_USB_HOST_MSC is part of the "
++                         "USB host, chip/usb_host.c)")
+     flags = [f"-D{flag}=1" for key, flag in (("mirror", "FM1B_MIRROR"), ("backup", "FM1B_BACKUP"), ("cpu2", "FM1B_CPU2"), ("usb_host", "FM1B_USB_HOST"), ("msc", "FM1B_MSC"),
+-                                           ("resources", "FM1B_RES"), ("lcd_panel", "FM1B_LCD_PANEL"), ("xdata2", "FM1B_XDATA2"),
++                                           ("usb_host_msc", "FELUCCA_USB_HOST_MSC"), ("resources", "FM1B_RES"),
++                                           ("lcd_panel", "FM1B_LCD_PANEL"), ("xdata2", "FM1B_XDATA2"),
+                                            ("headphones", "FM1B_HEADPHONES"))
+             if (CONF.get(key) and os.environ.get(flag) != "0") or os.environ.get(flag) == "1"]   # (FM1B_MIRROR=1: a build with it, fm1.toml as it is; FM1B_BACKUP=0: without)
+     if cache_ram_ways():
